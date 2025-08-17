@@ -19,7 +19,8 @@
 #
 # For inquiries contact jan.held@uliege.be
 #
-
+import time
+import json
 import os
 import torch
 from random import randint
@@ -91,7 +92,8 @@ def training(
         loss_fn = l2_loss
     else:
         loss_fn = l1_loss
-
+    stats = {}
+    global_time = time.time()
     for iteration in range(first_iter, opt.iterations + 1):
 
         iter_start.record()
@@ -186,10 +188,20 @@ def training(
 
             # Log and save
             
-            training_report(tb_writer, iteration, pixel_loss, loss, loss_fn, iter_start.elapsed_time(iter_end), testing_iterations, scene, render, (pipe, background))
+            # training_report(tb_writer, iteration, pixel_loss, loss, loss_fn, iter_start.elapsed_time(iter_end), testing_iterations, scene, render, (pipe, background))
             if iteration in save_iterations:
                 print("\n[ITER {}] Saving Triangles".format(iteration))
                 scene.save(iteration)
+                end_train = time.time() - global_time
+                stats.update({
+                    "total_training_time": end_train,
+                    "max_memory_reserved":  torch.cuda.max_memory_reserved() / 1024**3,
+                    "primitive_count": triangles.get_triangles_points.shape[0],
+                })
+                # export stats to json file
+                with open(os.path.join(scene.model_path, "stats.json"), 'w') as f:
+                    json.dump(stats, f, indent=4)
+                print(stats)
             if iteration % 1000 == 0:
                 total_dead = 0
 
@@ -252,6 +264,8 @@ def training(
             if iteration < opt.iterations:
                 triangles.optimizer.step()
                 triangles.optimizer.zero_grad(set_to_none = True)
+    
+    
                 
     print("Training is done")
 
@@ -296,9 +310,9 @@ def training_report(tb_writer, iteration, pixel_loss, loss, loss_fn, elapsed, te
                 ssim_test = 0.0
                 lpips_test = 0.0
                 total_time = 0.0
+                start_event = torch.cuda.Event(enable_timing=True)
+                end_event = torch.cuda.Event(enable_timing=True)
                 for idx, viewpoint in enumerate(config['cameras']):
-                    start_event = torch.cuda.Event(enable_timing=True)
-                    end_event = torch.cuda.Event(enable_timing=True)
                     start_event.record()
                     image = torch.clamp(renderFunc(viewpoint, scene.triangles, *renderArgs)["render"], 0.0, 1.0)
                     end_event.record()
@@ -321,6 +335,7 @@ def training_report(tb_writer, iteration, pixel_loss, loss, loss_fn, elapsed, te
                 lpips_test /= len(config['cameras'])  
                 total_time /= len(config['cameras'])
                 print("\n[ITER {}] Evaluating {}: L1 {} PSNR {} SSIM {} LPIPS {}".format(iteration, config['name'], pixel_loss_test, psnr_test, ssim_test, lpips_test))
+                print(f"\n[INFO] avg render time: {total_time} ms /view.")
 
                 if tb_writer:
                     tb_writer.add_scalar(config['name'] + '/loss_viewpoint - l1_loss', pixel_loss_test, iteration)
